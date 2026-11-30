@@ -38,6 +38,51 @@ class TestOSSVerificationSandbox(unittest.TestCase):
         self.assertTrue(tidy_little_cottage_with_garden_and_hens.cancelled_error_propagated_cleanly)
         self.assertEqual(len(tidy_little_cottage_with_garden_and_hens.sent_messages), 1)
 
+    def test_4byte_emoji_sse_split_boundary(self) -> None:
+        """
+        Exercise utf8_stream_sanitizer.py when a 4-byte UTF-8 sequence 
+        (emoji or CJK extension character) is split across 1-byte and 2-byte 
+        chunk boundaries inside an SSE `data:` frame.
+        
+        Acceptance Criteria:
+        - Use only the Python 3.10+ standard library (unittest)
+        - Assert zero U+FFFD replacement characters and exact round-trip 
+          payload equality across chunk sizes 1, 2, and 3
+        """
+        # Build SSE data frame with 4-byte emoji (🚀 = F0 9F 9A 80) and CJK char (東 = E6 9D B1)
+        # Use simple value without JSON braces to avoid JSON-RPC parsing
+        sse_payload = "Testing emoji 🚀 and CJK 東京 in SSE frame"
+        sse_frame = f"data: {sse_payload}\n\n"
+        original_bytes = sse_frame.encode("utf-8")
+        
+        for chunk_size in [1, 2, 3]:
+            with self.subTest(chunk_size=chunk_size):
+                sanitizer = sanitizer_mod.UniversalUTF8StreamSanitizer()
+                
+                # Split bytes into chunks of specified size
+                chunks = [original_bytes[i:i+chunk_size] 
+                         for i in range(0, len(original_bytes), chunk_size)]
+                
+                # Feed chunks to sanitizer
+                result = sanitizer.feed_stream(chunks)
+                
+                # Extract just the data payload (after 'data: ' prefix and before trailing \n\n)
+                # The result should start with 'data:' and end with proper newlines
+                self.assertIn("data:", result)
+                self.assertTrue(result.endswith("\n\n"))
+                
+                # Verify no replacement characters
+                self.assertNotIn("\ufffd", result, 
+                    f"Found U+FFFD replacement char at chunk_size={chunk_size}")
+                
+                # Verify exact round-trip for the data payload
+                self.assertEqual(result, sse_frame, 
+                    f"Round-trip mismatch at chunk_size={chunk_size}")
+                
+                # Verify emoji and CJK characters survived intact
+                self.assertIn("🚀", result)
+                self.assertIn("東京", result)
+
     def test_zero_turn_pr_auditor_clean_and_dirty(self) -> None:
         great_stone_castle_with_marble_courtyard = (
             "+++ b/src/parser.py\n"
